@@ -1,50 +1,93 @@
+"""
+Storage layer.
+
+Uses SQLite locally (runs/routes.db). If DATABASE_URL is set (e.g. a free Neon
+Postgres when deployed), uses Postgres instead — free hosts wipe local disk on
+restart, so SQLite there would lose your run history.
+
+Queries are written once with %s placeholders; _q() converts them for SQLite.
+"""
 import sqlite3
 import json
 import uuid
 import os
+import threading
 import datetime as dt
+from contextlib import contextmanager
 
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 DB_PATH = os.getenv("DB_PATH", "runs/routes.db")
+IS_PG = bool(DATABASE_URL)
+
+_init_lock = threading.Lock()
+_initialized = False
 
 
-def _conn():
-    os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
-    con = sqlite3.connect(DB_PATH)
-    con.row_factory = sqlite3.Row
-    return con
+@contextmanager
+def _cursor():
+    if IS_PG:
+        import psycopg2
+        import psycopg2.extras
+        con = psycopg2.connect(DATABASE_URL)
+        cur = con.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+    else:
+        os.makedirs(os.path.dirname(DB_PATH) or ".", exist_ok=True)
+        con = sqlite3.connect(DB_PATH)
+        con.row_factory = sqlite3.Row
+        cur = con.cursor()
+    try:
+        yield cur
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
+    finally:
+        con.close()
+
+
+def _q(sql: str) -> str:
+    return sql if IS_PG else sql.replace("%s", "?")
 
 
 def init_db():
-    with _conn() as con:
-        con.execute("""
-            CREATE TABLE IF NOT EXISTS routes (
-                id          TEXT PRIMARY KEY,
-                coordinates TEXT NOT NULL,
-                created_at  TEXT NOT NULL
-            )
-        """)
-        con.execute("""
-            CREATE TABLE IF NOT EXISTS runs (
-                id              TEXT PRIMARY KEY,
-                title           TEXT NOT NULL,
-                start_location  TEXT NOT NULL,
-                requested_km    REAL NOT NULL,
-                actual_km       REAL NOT NULL,
-                elevation_m     REAL NOT NULL,
-                route_id        TEXT,
-                map_path        TEXT,
-                created_at      TEXT NOT NULL
-            )
-        """)
-        con.execute("""
-            CREATE TABLE IF NOT EXISTS events (
-                id          TEXT PRIMARY KEY,
-                event_type  TEXT NOT NULL,
-                run_id      TEXT,
-                payload     TEXT,
-                created_at  TEXT NOT NULL
-            )
-        """)
+    """Create tables once per process."""
+    global _initialized
+    if _initialized:
+        return
+    with _init_lock:
+        if _initialized:
+            return
+        with _cursor() as cur:
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS routes (
+                    id          TEXT PRIMARY KEY,
+                    coordinates TEXT NOT NULL,
+                    created_at  TEXT NOT NULL
+                )
+            """)
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS runs (
+                    id              TEXT PRIMARY KEY,
+                    title           TEXT NOT NULL,
+                    start_location  TEXT NOT NULL,
+                    requested_km    REAL NOT NULL,
+                    actual_km       REAL NOT NULL,
+                    elevation_m     REAL NOT NULL,
+                    route_id        TEXT,
+                    map_path        TEXT,
+                    created_at      TEXT NOT NULL
+                )
+            """)
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS events (
+                    id          TEXT PRIMARY KEY,
+                    event_type  TEXT NOT NULL,
+                    run_id      TEXT,
+                    payload     TEXT,
+                    created_at  TEXT NOT NULL
+                )
+            """)
+        _initialized = True
 
 
 # ---------------------------------------------------------------------------
@@ -54,9 +97,9 @@ def init_db():
 def save_route(coordinates: list) -> str:
     init_db()
     route_id = str(uuid.uuid4())
-    with _conn() as con:
-        con.execute(
-            "INSERT INTO routes (id, coordinates, created_at) VALUES (?, ?, ?)",
+    with _cursor() as cur:
+        cur.execute(
+            _q("INSERT INTO routes (id, coordinates, created_at) VALUES (%s, %s, %s)"),
             (route_id, json.dumps(coordinates), dt.datetime.now().isoformat()),
         )
     return route_id
@@ -65,23 +108,23 @@ def save_route(coordinates: list) -> str:
 def get_recent_route_coords(limit: int = 20) -> list[list]:
     """Return coordinates for the most recent `limit` saved runs (for novelty scoring)."""
     init_db()
-    with _conn() as con:
-        rows = con.execute(
-            """SELECT r.coordinates FROM routes r
-               JOIN runs u ON u.route_id = r.id
-               ORDER BY u.created_at DESC LIMIT ?""",
+    with _cursor() as cur:
+        cur.execute(
+            _q("""SELECT r.coordinates FROM routes r
+                  JOIN runs u ON u.route_id = r.id
+                  ORDER BY u.created_at DESC LIMIT %s"""),
             (limit,),
-        ).fetchall()
-    return [json.loads(row[0]) for row in rows]
+        )
+        rows = cur.fetchall()
+    return [json.loads(row["coordinates"]) for row in rows]
 
 
 def get_route(route_id: str) -> list | None:
     init_db()
-    with _conn() as con:
-        row = con.execute(
-            "SELECT coordinates FROM routes WHERE id = ?", (route_id,)
-        ).fetchone()
-    return json.loads(row[0]) if row else None
+    with _cursor() as cur:
+        cur.execute(_q("SELECT coordinates FROM routes WHERE id = %s"), (route_id,))
+        row = cur.fetchone()
+    return json.loads(row["coordinates"]) if row else None
 
 
 # ---------------------------------------------------------------------------
@@ -99,12 +142,12 @@ def save_run(
 ) -> str:
     init_db()
     run_id = str(uuid.uuid4())
-    with _conn() as con:
-        con.execute(
-            """INSERT INTO runs
-               (id, title, start_location, requested_km, actual_km, elevation_m,
-                route_id, map_path, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+    with _cursor() as cur:
+        cur.execute(
+            _q("""INSERT INTO runs
+                  (id, title, start_location, requested_km, actual_km, elevation_m,
+                   route_id, map_path, created_at)
+                  VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)"""),
             (run_id, title, start_location, requested_km, actual_km, elevation_m,
              route_id, map_path, dt.datetime.now().isoformat()),
         )
@@ -114,16 +157,15 @@ def save_run(
 
 def get_run_history(limit: int = 20, location: str | None = None) -> list[dict]:
     init_db()
-    with _conn() as con:
+    with _cursor() as cur:
         if location:
-            rows = con.execute(
-                "SELECT * FROM runs WHERE start_location LIKE ? ORDER BY created_at DESC LIMIT ?",
+            cur.execute(
+                _q("SELECT * FROM runs WHERE start_location LIKE %s ORDER BY created_at DESC LIMIT %s"),
                 (f"%{location}%", limit),
-            ).fetchall()
+            )
         else:
-            rows = con.execute(
-                "SELECT * FROM runs ORDER BY created_at DESC LIMIT ?", (limit,)
-            ).fetchall()
+            cur.execute(_q("SELECT * FROM runs ORDER BY created_at DESC LIMIT %s"), (limit,))
+        rows = cur.fetchall()
     return [dict(r) for r in rows]
 
 
@@ -133,9 +175,9 @@ def get_run_history(limit: int = 20, location: str | None = None) -> list[dict]:
 
 def log_event(event_type: str, run_id: str | None = None, payload: dict | None = None):
     init_db()
-    with _conn() as con:
-        con.execute(
-            "INSERT INTO events (id, event_type, run_id, payload, created_at) VALUES (?, ?, ?, ?, ?)",
+    with _cursor() as cur:
+        cur.execute(
+            _q("INSERT INTO events (id, event_type, run_id, payload, created_at) VALUES (%s, %s, %s, %s, %s)"),
             (str(uuid.uuid4()), event_type, run_id,
              json.dumps(payload) if payload else None,
              dt.datetime.now().isoformat()),
@@ -144,16 +186,15 @@ def log_event(event_type: str, run_id: str | None = None, payload: dict | None =
 
 def get_events(event_type: str | None = None, limit: int = 50) -> list[dict]:
     init_db()
-    with _conn() as con:
+    with _cursor() as cur:
         if event_type:
-            rows = con.execute(
-                "SELECT * FROM events WHERE event_type = ? ORDER BY created_at DESC LIMIT ?",
+            cur.execute(
+                _q("SELECT * FROM events WHERE event_type = %s ORDER BY created_at DESC LIMIT %s"),
                 (event_type, limit),
-            ).fetchall()
+            )
         else:
-            rows = con.execute(
-                "SELECT * FROM events ORDER BY created_at DESC LIMIT ?", (limit,)
-            ).fetchall()
+            cur.execute(_q("SELECT * FROM events ORDER BY created_at DESC LIMIT %s"), (limit,))
+        rows = cur.fetchall()
     return [dict(r) for r in rows]
 
 
@@ -164,37 +205,44 @@ def get_events(event_type: str | None = None, limit: int = 50) -> list[dict]:
 def get_analytics() -> dict:
     """Aggregate stats for the UI dashboard."""
     init_db()
-    with _conn() as con:
-        totals = con.execute("""
+    week_expr = (
+        "to_char(created_at::timestamp, 'IYYY-\"W\"IW')" if IS_PG
+        else "strftime('%Y-W%W', created_at)"
+    )
+    with _cursor() as cur:
+        cur.execute("""
             SELECT
-                COUNT(*)            AS total_runs,
+                COUNT(*)                       AS total_runs,
                 COALESCE(SUM(actual_km), 0)    AS total_km,
                 COALESCE(AVG(actual_km), 0)    AS avg_km,
                 COALESCE(SUM(elevation_m), 0)  AS total_elevation_m,
                 COALESCE(AVG(elevation_m), 0)  AS avg_elevation_m
             FROM runs
-        """).fetchone()
+        """)
+        totals = cur.fetchone()
 
-        top_locations = con.execute("""
+        cur.execute("""
             SELECT start_location, COUNT(*) AS count, COALESCE(SUM(actual_km), 0) AS total_km
             FROM runs
             GROUP BY start_location
             ORDER BY count DESC
             LIMIT 5
-        """).fetchall()
+        """)
+        top_locations = cur.fetchall()
 
-        by_week = con.execute("""
+        cur.execute(f"""
             SELECT
-                strftime('%Y-W%W', created_at) AS week,
-                COUNT(*)                        AS runs,
+                {week_expr}                    AS week,
+                COUNT(*)                       AS runs,
                 COALESCE(SUM(actual_km), 0)    AS total_km
             FROM runs
             GROUP BY week
             ORDER BY week DESC
             LIMIT 8
-        """).fetchall()
+        """)
+        by_week = cur.fetchall()
 
-        distance_buckets = con.execute("""
+        cur.execute("""
             SELECT
                 CASE
                     WHEN actual_km < 5  THEN 'under 5km'
@@ -207,14 +255,16 @@ def get_analytics() -> dict:
             FROM runs
             GROUP BY bucket
             ORDER BY MIN(actual_km)
-        """).fetchall()
+        """)
+        distance_buckets = cur.fetchall()
 
-        by_requested_km = con.execute("""
+        cur.execute("""
             SELECT requested_km, COUNT(*) AS count
             FROM runs
             GROUP BY requested_km
             ORDER BY requested_km
-        """).fetchall()
+        """)
+        by_requested_km = cur.fetchall()
 
     return {
         "totals": dict(totals),

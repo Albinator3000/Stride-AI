@@ -1,21 +1,49 @@
 import os
+import secrets
 from dotenv import load_dotenv
 
 load_dotenv()
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from tools import geocode_location, plan_running_route, export_route_gpx
+from tools import geocode_location, reverse_geocode_label, plan_running_route, export_route_gpx
 from db import save_run, get_run_history, get_route, get_analytics, get_recent_route_coords
 from agent import stream_agent
 
 app = FastAPI(title="Stride AI", version="0.1.0")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 app.mount("/static", StaticFiles(directory="static"), name="static")
+
+# ---------------------------------------------------------------------------
+# Private access key
+# ---------------------------------------------------------------------------
+# When STRIDE_API_KEY is set (do this on any public deployment), every API call
+# must send it in the X-API-Key header. Otherwise anyone who finds the URL could
+# burn through your ORS / Groq free-tier quota. The page shell and static
+# assets stay public so the home-screen app can load and ask for the key.
+
+STRIDE_API_KEY = os.getenv("STRIDE_API_KEY", "").strip()
+_PUBLIC_PATHS = {"/", "/health", "/manifest.webmanifest"}
+
+
+@app.middleware("http")
+async def require_api_key(request: Request, call_next):
+    path = request.url.path
+    if (
+        not STRIDE_API_KEY
+        or request.method == "OPTIONS"
+        or path in _PUBLIC_PATHS
+        or path.startswith("/static/")
+    ):
+        return await call_next(request)
+    supplied = request.headers.get("x-api-key", "")
+    if not secrets.compare_digest(supplied.encode(), STRIDE_API_KEY.encode()):
+        return JSONResponse({"detail": "Missing or invalid API key"}, status_code=401)
+    return await call_next(request)
 
 
 # ---------------------------------------------------------------------------
@@ -63,7 +91,10 @@ def _novelty_score(new_coords: list, past_runs: list[list], threshold_m: float =
 
 
 class RouteRequest(BaseModel):
-    address: str
+    address: str = ""
+    # Optional GPS start (e.g. "use my location" on the phone). Skips geocoding.
+    lat: float | None = Field(None, ge=-90, le=90)
+    lon: float | None = Field(None, ge=-180, le=180)
     distance_km: float = Field(..., gt=0, le=100)
     seed: int = Field(1, ge=1, le=8)
     route_type: str = Field("out_and_back", pattern="^(out_and_back|point_to_point)$")
@@ -87,9 +118,17 @@ class RouteResponse(BaseModel):
 
 @app.post("/routes/generate", response_model=RouteResponse)
 def generate_route(req: RouteRequest):
-    geo = geocode_location(req.address)
-    if geo["status"] == "error":
-        raise HTTPException(status_code=422, detail=geo["message"])
+    address = req.address.strip()
+    if req.lat is not None and req.lon is not None:
+        label = address or reverse_geocode_label(req.lat, req.lon)
+        geo = {"status": "success", "lat": req.lat, "lon": req.lon, "display_name": label}
+        address = label
+    elif address:
+        geo = geocode_location(address)
+        if geo["status"] == "error":
+            raise HTTPException(status_code=422, detail=geo["message"])
+    else:
+        raise HTTPException(status_code=422, detail="Enter a start location or use your current location.")
 
     route = plan_running_route(
         lat=geo["lat"],
@@ -107,8 +146,8 @@ def generate_route(req: RouteRequest):
     novelty = _novelty_score(coords, past)
 
     save_run(
-        title=f"{req.address} {req.distance_km}km",
-        start_location=req.address,
+        title=f"{address} {req.distance_km}km",
+        start_location=address,
         requested_km=req.distance_km,
         actual_km=route["total_distance_km"],
         elevation_m=route["elevation_gain_m"],
@@ -187,3 +226,8 @@ def health():
 @app.get("/")
 def root():
     return FileResponse("static/index.html")
+
+
+@app.get("/manifest.webmanifest")
+def manifest():
+    return FileResponse("static/manifest.webmanifest", media_type="application/manifest+json")

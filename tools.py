@@ -10,7 +10,8 @@ from db import save_route, save_run, log_event
 
 NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
 NOMINATIM_REVERSE_URL = "https://nominatim.openstreetmap.org/reverse"
-ORS_URL = "https://api.openrouteservice.org/v2/directions/foot-walking/geojson"
+# api.openrouteservice.org was shut down 2026-11-24 (returns 410); ORS now lives under api.heigit.org.
+ORS_URL = os.getenv("ORS_URL", "https://api.heigit.org/openrouteservice/v2/directions/foot-walking/geojson")
 OVERPASS_URL = "https://overpass-api.de/api/interpreter"
 
 _PREF_TAGS = {
@@ -122,6 +123,34 @@ def _bearing_point(lat: float, lon: float, distance_km: float, bearing_deg: floa
         math.cos(d) - math.sin(lat1) * math.sin(lat2),
     )
     return math.degrees(lat2), math.degrees(lon2)
+
+
+def reverse_geocode_label(lat: float, lon: float) -> str:
+    """
+    Short human label for a coordinate, e.g. "Pike Street, Belltown".
+    Falls back to "lat, lon" if Nominatim is unavailable.
+    """
+    fallback = f"{lat:.4f}, {lon:.4f}"
+    try:
+        resp = requests.get(
+            NOMINATIM_REVERSE_URL,
+            params={"lat": lat, "lon": lon, "format": "json", "zoom": 17, "addressdetails": 1},
+            headers={"User-Agent": "stride-ai-running-agent/1.0"},
+            timeout=5,
+        )
+        if resp.status_code != 200:
+            return fallback
+        addr = resp.json().get("address", {})
+    except Exception:
+        return fallback
+
+    street = addr.get("road") or addr.get("pedestrian") or addr.get("footway") or addr.get("path")
+    area = (
+        addr.get("neighbourhood") or addr.get("suburb") or addr.get("quarter")
+        or addr.get("city_district") or addr.get("city") or addr.get("town") or addr.get("village")
+    )
+    parts = [p for p in (street, area) if p]
+    return ", ".join(parts) if parts else fallback
 
 
 def _is_water_point(lat: float, lon: float) -> bool:
