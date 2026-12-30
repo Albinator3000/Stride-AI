@@ -23,3 +23,10 @@ services:
       # and paste it into the app on your phone when it asks.
       - key: STRIDE_API_KEY
         generateValue: true
+      # Shared family key (parents + sisters): own history, daily route cap.
+      # Copy it from the Environment tab and give it to them. To cut access
+      # off, regenerate or delete it; the admin key above is unaffected.
+      - key: STRIDE_FAMILY_KEY
+        generateValue: true
+      - key: FAMILY_DAILY_ROUTE_LIMIT
+        value: "25"

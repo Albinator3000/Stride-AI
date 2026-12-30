@@ -11,7 +11,10 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from tools import geocode_location, reverse_geocode_label, plan_running_route, export_route_gpx
-from db import save_run, get_run_history, get_route, get_analytics, get_recent_route_coords
+from db import (
+    ADMIN_OWNER, save_run, get_run_history, get_route, get_analytics,
+    get_recent_route_coords, count_runs_today,
+)
 from agent import stream_agent
 
 app = FastAPI(title="Stride AI", version="0.1.0")
@@ -19,31 +22,67 @@ app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], all
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
 # ---------------------------------------------------------------------------
-# Private access key
+# Access keys
 # ---------------------------------------------------------------------------
-# When STRIDE_API_KEY is set (do this on any public deployment), every API call
-# must send it in the X-API-Key header. Otherwise anyone who finds the URL could
-# burn through your ORS / Groq free-tier quota. The page shell and static
-# assets stay public so the home-screen app can load and ask for the key.
+# Every API call must send a key in the X-API-Key header, otherwise anyone who
+# finds the URL could burn through the ORS free-tier quota. The page shell and
+# static assets stay public so the home-screen app can load and ask for a key.
+#
+#   STRIDE_API_KEY     admin key (the app's owner): no daily cap, can view
+#                      everyone's history/stats, can use the chat endpoint.
+#   STRIDE_FAMILY_KEY  shared family key: its own history and novelty score,
+#                      capped at FAMILY_DAILY_ROUTE_LIMIT routes per day.
+#                      Delete or regenerate it on Render to cut access off
+#                      without touching the admin key.
+#
+# With no STRIDE_API_KEY set (local dev), every request acts as the admin.
 
-STRIDE_API_KEY = os.getenv("STRIDE_API_KEY", "").strip()
+ADMIN_ROLE, MEMBER_ROLE = "admin", "member"
+FAMILY_OWNER = "family"
+FAMILY_DAILY_ROUTE_LIMIT = int(os.getenv("FAMILY_DAILY_ROUTE_LIMIT", "25"))
+
+_KEYS: list[tuple[bytes, str, str]] = []  # (key, owner, role)
+if os.getenv("STRIDE_API_KEY", "").strip():
+    _KEYS.append((os.environ["STRIDE_API_KEY"].strip().encode(), ADMIN_OWNER, ADMIN_ROLE))
+if os.getenv("STRIDE_FAMILY_KEY", "").strip():
+    _KEYS.append((os.environ["STRIDE_FAMILY_KEY"].strip().encode(), FAMILY_OWNER, MEMBER_ROLE))
+
 _PUBLIC_PATHS = {"/", "/health", "/manifest.webmanifest"}
+_DAILY_LIMITS = {FAMILY_OWNER: FAMILY_DAILY_ROUTE_LIMIT}
+
+
+def _identify(supplied: str) -> tuple[str, str] | None:
+    """Return (owner, role) for a key. Checks every key so timing doesn't leak which matched."""
+    match = None
+    for key, owner, role in _KEYS:
+        if secrets.compare_digest(supplied.encode(), key) and match is None:
+            match = (owner, role)
+    return match
 
 
 @app.middleware("http")
 async def require_api_key(request: Request, call_next):
     path = request.url.path
-    if (
-        not STRIDE_API_KEY
-        or request.method == "OPTIONS"
-        or path in _PUBLIC_PATHS
-        or path.startswith("/static/")
-    ):
+    if not _KEYS:
+        request.state.owner, request.state.role = ADMIN_OWNER, ADMIN_ROLE
         return await call_next(request)
-    supplied = request.headers.get("x-api-key", "")
-    if not secrets.compare_digest(supplied.encode(), STRIDE_API_KEY.encode()):
+    if request.method == "OPTIONS" or path in _PUBLIC_PATHS or path.startswith("/static/"):
+        return await call_next(request)
+    who = _identify(request.headers.get("x-api-key", ""))
+    if who is None:
         return JSONResponse({"detail": "Missing or invalid API key"}, status_code=401)
+    request.state.owner, request.state.role = who
     return await call_next(request)
+
+
+def _scope_owner(request: Request, owner: str | None) -> str | None:
+    """
+    Whose runs to read. Members only ever see their own. The admin sees their
+    own by default and may pass ?owner=family / ?owner=all.
+    """
+    if request.state.role != ADMIN_ROLE or not owner:
+        return request.state.owner
+    return None if owner == "all" else owner
 
 
 # ---------------------------------------------------------------------------
@@ -117,7 +156,15 @@ class RouteResponse(BaseModel):
 # ---------------------------------------------------------------------------
 
 @app.post("/routes/generate", response_model=RouteResponse)
-def generate_route(req: RouteRequest):
+def generate_route(req: RouteRequest, request: Request):
+    owner = request.state.owner
+    limit = _DAILY_LIMITS.get(owner)
+    if limit is not None and count_runs_today(owner) >= limit:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Daily limit reached ({limit} routes). It resets at midnight.",
+        )
+
     address = req.address.strip()
     if req.lat is not None and req.lon is not None:
         label = address or reverse_geocode_label(req.lat, req.lon)
@@ -142,7 +189,7 @@ def generate_route(req: RouteRequest):
         raise HTTPException(status_code=422, detail=route["message"])
 
     coords = get_route(route["route_id"])
-    past = get_recent_route_coords(limit=20)
+    past = get_recent_route_coords(limit=20, owner=owner)
     novelty = _novelty_score(coords, past)
 
     save_run(
@@ -152,6 +199,7 @@ def generate_route(req: RouteRequest):
         actual_km=route["total_distance_km"],
         elevation_m=route["elevation_gain_m"],
         route_id=route["route_id"],
+        owner=owner,
     )
 
     return RouteResponse(
@@ -173,7 +221,11 @@ class StreamRequest(BaseModel):
 
 
 @app.post("/routes/stream")
-def stream_route(req: StreamRequest):
+def stream_route(req: StreamRequest, request: Request):
+    # The chat agent saves runs without an owner and isn't used by the phone
+    # app, so keep it admin-only.
+    if request.state.role != ADMIN_ROLE:
+        raise HTTPException(status_code=403, detail="Not available with this key.")
     return StreamingResponse(
         stream_agent(req.message, req.history),
         media_type="text/event-stream",
@@ -197,13 +249,31 @@ def download_gpx(route_id: str, title: str = Query("Running Route")):
 # ---------------------------------------------------------------------------
 
 @app.get("/runs")
-def list_runs(limit: int = Query(20, ge=1, le=100), location: str | None = None):
-    return get_run_history(limit=limit, location=location)
+def list_runs(
+    request: Request,
+    limit: int = Query(20, ge=1, le=100),
+    location: str | None = None,
+    owner: str | None = None,
+):
+    return get_run_history(limit=limit, location=location, owner=_scope_owner(request, owner))
 
 
 @app.get("/runs/analytics")
-def runs_analytics():
-    return get_analytics()
+def runs_analytics(request: Request, owner: str | None = None):
+    return get_analytics(owner=_scope_owner(request, owner))
+
+
+@app.get("/me")
+def me(request: Request):
+    """Which key this is, so the app can show admin-only controls."""
+    owner, role = request.state.owner, request.state.role
+    limit = _DAILY_LIMITS.get(owner)
+    return {
+        "owner": owner,
+        "role": role,
+        "daily_limit": limit,
+        "routes_today": count_runs_today(owner) if limit is not None else None,
+    }
 
 
 @app.get("/routes/{route_id}")
