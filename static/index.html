@@ -2,8 +2,17 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Stride AI</title>
+  <!-- Home-screen app (iPhone: Share → Add to Home Screen) -->
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <meta name="theme-color" content="#0f0f0f" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black" />
+  <meta name="apple-mobile-web-app-title" content="Stride" />
+  <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -322,6 +331,81 @@
 
     /* ── Map ── */
     #map { width: 100%; height: 100%; background: #1a1a1a; }
+    /* Dark-mode map: invert light OSM tiles, then rotate hues back so water stays blue-ish */
+    #map .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(0.85) contrast(0.9) saturate(0.6); }
+    #map .leaflet-control-attribution { background: rgba(15,15,15,0.7); color: #777; }
+    #map .leaflet-control-attribution a { color: #9a9a9a; }
+
+    /* ── Start location + "use my location" ── */
+    .addr-row { display: flex; gap: 6px; align-items: stretch; }
+    .addr-row input { flex: 1; min-width: 0; }
+    #locate-btn {
+      margin-top: 4px;
+      flex: 0 0 auto;
+      width: 44px;
+      background: #1a1a1a;
+      border: 1px solid #2a2a2a;
+      border-radius: 6px;
+      color: #888;
+      cursor: pointer;
+      display: flex; align-items: center; justify-content: center;
+    }
+    #locate-btn svg { width: 18px; height: 18px; }
+    #locate-btn.active { border-color: #00e676; color: #00e676; background: #001a0d; }
+    #locate-btn.busy { opacity: 0.5; }
+    #gpx-btn { -webkit-tap-highlight-color: transparent; }
+
+    /* ── Admin: whose runs to view ── */
+    .scope-row {
+      display: none;
+      gap: 0; margin: 12px 24px 0;
+      border: 1px solid #2a2a2a; border-radius: 6px; overflow: hidden;
+      flex-shrink: 0;
+    }
+    .scope-row.visible { display: grid; grid-template-columns: repeat(3, 1fr); }
+    .scope-btn {
+      padding: 8px 0; background: transparent; border: none;
+      color: #666; font-size: 12px; font-weight: 600; cursor: pointer;
+    }
+    .scope-btn.active { background: #001a0d; color: #00e676; }
+
+    /* ── Phone layout ── */
+    @media (max-width: 768px) {
+      html, body { overscroll-behavior: none; }
+      body {
+        grid-template-columns: 1fr;
+        grid-template-rows: 40dvh 1fr;
+        padding-left: env(safe-area-inset-left);
+        padding-right: env(safe-area-inset-right);
+      }
+      #map { grid-row: 1; }
+      aside {
+        grid-row: 2;
+        min-height: 0;
+        border-right: none;
+        border-top: 1px solid #1e1e1e;
+      }
+      .brand { display: none; }
+      .tab { padding: 14px 0; font-size: 13px; }
+
+      /* One scroll area per tab so the form, stats and directions all stay reachable */
+      .panel { overflow-y: auto; -webkit-overflow-scrolling: touch; padding-bottom: env(safe-area-inset-bottom); }
+      .panel-scroll { flex: none; overflow: visible; }
+      form { padding: 14px 16px; gap: 10px; }
+      #stats, #directions-wrap, #gpx-wrap, #status { padding-left: 16px; padding-right: 16px; }
+      #warning { margin-left: 16px; margin-right: 16px; }
+      .run-card, .analytics-section, .history-empty { padding-left: 16px; padding-right: 16px; }
+      .scope-row { margin-left: 16px; margin-right: 16px; }
+      .scope-btn { padding: 11px 0; font-size: 13px; }
+
+      /* ≥16px stops iOS Safari from zooming in when an input is focused */
+      input, select { font-size: 16px; padding: 11px 12px; }
+      .rt-btn { padding: 11px; }
+      button[type="submit"] { padding: 14px; font-size: 15px; }
+      #gpx-btn { padding: 13px; }
+      .history-gpx { padding: 6px 12px; font-size: 12px; }
+      .kpi-val { font-size: 19px; }
+    }
   </style>
 </head>
 <body>
@@ -340,7 +424,14 @@
     <form id="route-form">
       <div>
         <label for="address">Start location</label>
-        <input id="address" type="text" placeholder="Central Park, New York" required />
+        <div class="addr-row">
+          <input id="address" type="text" placeholder="Central Park, New York" autocomplete="street-address" />
+          <button type="button" id="locate-btn" title="Use my location" aria-label="Use my location">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/>
+            </svg>
+          </button>
+        </div>
       </div>
       <div>
         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">
@@ -399,6 +490,11 @@
 
   <!-- ── History panel ── -->
   <div class="panel" id="panel-history">
+    <div class="scope-row" data-scope-row>
+      <button type="button" class="scope-btn active" data-scope="">Me</button>
+      <button type="button" class="scope-btn" data-scope="family">Family</button>
+      <button type="button" class="scope-btn" data-scope="all">All</button>
+    </div>
     <div class="panel-scroll" id="history-list">
       <div class="history-empty">No runs yet — plan your first route.</div>
     </div>
@@ -406,6 +502,11 @@
 
   <!-- ── Analytics panel ── -->
   <div class="panel" id="panel-analytics">
+    <div class="scope-row" data-scope-row>
+      <button type="button" class="scope-btn active" data-scope="">Me</button>
+      <button type="button" class="scope-btn" data-scope="family">Family</button>
+      <button type="button" class="scope-btn" data-scope="all">All</button>
+    </div>
     <div class="panel-scroll">
       <div class="analytics-section">
         <h3>Distance breakdown</h3>
@@ -455,15 +556,132 @@
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
+  // ── API access ───────────────────────────────────────────────────────────
+  // The deployed server requires a private key (STRIDE_API_KEY). It's asked for
+  // once and remembered on this device. Locally, with no key set, this is a no-op.
+  const KEY_STORAGE = "stride_api_key";
+
+  async function api(url, options = {}, retried = false) {
+    const key = localStorage.getItem(KEY_STORAGE) || "";
+    const headers = { ...(options.headers || {}) };
+    if (key) headers["X-API-Key"] = key;
+    const res = await fetch(url, { ...options, headers });
+    if (res.status === 401 && !retried) {
+      const entered = window.prompt(
+        key ? "That access key didn't work. Enter your Stride access key:" : "Enter your Stride access key:"
+      );
+      if (entered && entered.trim()) {
+        localStorage.setItem(KEY_STORAGE, entered.trim());
+        return api(url, options, true);
+      }
+    }
+    return res;
+  }
+
+  // Whose runs History/Stats show. "" = your own; admins can pick family/all.
+  let viewOwner = "";
+
+  function ownerParam(prefix) {
+    return viewOwner ? `${prefix}owner=${encodeURIComponent(viewOwner)}` : "";
+  }
+
+  async function loadMe() {
+    try {
+      const res = await api("/me");
+      if (!res.ok) return;
+      const me = await res.json();
+      document.querySelectorAll("[data-scope-row]").forEach(row => {
+        row.classList.toggle("visible", me.role === "admin");
+      });
+    } catch { /* offline or server waking up; admin controls just stay hidden */ }
+  }
+
+  document.querySelectorAll(".scope-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      viewOwner = btn.dataset.scope;
+      document.querySelectorAll(".scope-btn").forEach(b => {
+        b.classList.toggle("active", b.dataset.scope === viewOwner);
+      });
+      const active = document.querySelector(".tab.active")?.dataset.tab;
+      if (active === "history") loadHistory();
+      if (active === "analytics") loadAnalytics();
+    });
+  });
+
+  async function errorDetail(res) {
+    try { return (await res.json()).detail || `Server error (${res.status})`; }
+    catch { return `Server error (${res.status})`; }
+  }
+
   // ── Map ──────────────────────────────────────────────────────────────────
   const map = L.map("map", { zoomControl: true }).setView([51.5, -0.1], 13);
-  L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", {
-    attribution: "© OpenStreetMap contributors © CARTO",
+  // CARTO's free dark tiles now require an API key, so use standard OSM tiles
+  // and darken them in CSS (.leaflet-tile-pane filter). Fine for personal use
+  // under the OSM tile usage policy.
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
     maxZoom: 19,
   }).addTo(map);
 
+  // Keep the map sized correctly when the phone rotates or the toolbar shows/hides
+  window.addEventListener("resize", () => map.invalidateSize());
+
   let routeLayer = null;
   let markerLayer = null;
+  let youLayer = null;
+
+  // ── Use my location ──────────────────────────────────────────────────────
+  let gpsStart = null; // { lat, lon } when the start is the phone's location
+  const addressInput = document.getElementById("address");
+  const locateBtn = document.getElementById("locate-btn");
+
+  function clearGpsStart() {
+    gpsStart = null;
+    locateBtn.classList.remove("active");
+    addressInput.placeholder = "Central Park, New York";
+  }
+
+  addressInput.addEventListener("input", () => {
+    if (gpsStart) clearGpsStart();
+  });
+
+  locateBtn.addEventListener("click", () => {
+    if (gpsStart) {
+      clearGpsStart();
+      addressInput.value = "";
+      addressInput.focus();
+      return;
+    }
+    if (!navigator.geolocation) {
+      setStatus("Location isn't available in this browser.", true);
+      return;
+    }
+    locateBtn.classList.add("busy");
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        locateBtn.classList.remove("busy");
+        gpsStart = { lat: pos.coords.latitude, lon: pos.coords.longitude };
+        locateBtn.classList.add("active");
+        addressInput.value = "";
+        addressInput.placeholder = "Current location";
+        clearStatus();
+        const ll = [gpsStart.lat, gpsStart.lon];
+        if (youLayer) map.removeLayer(youLayer);
+        youLayer = L.circleMarker(ll, {
+          radius: 7, color: "#fff", fillColor: "#2f80ff", fillOpacity: 1, weight: 2,
+        }).addTo(map);
+        map.setView(ll, 15);
+      },
+      (err) => {
+        locateBtn.classList.remove("busy");
+        const msg = err.code === err.PERMISSION_DENIED
+          ? "Location permission denied. Enable it in Settings → Privacy → Location Services → Safari Websites."
+          : "Couldn't get your location. Try again or type an address.";
+        setStatus(msg, true);
+      },
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 30000 }
+    );
+  });
 
   function drawRoute(coordinates) {
     if (routeLayer) { map.removeLayer(routeLayer); routeLayer = null; }
@@ -610,6 +828,11 @@
 
   document.getElementById("route-form").addEventListener("submit", async (e) => {
     e.preventDefault();
+    const typedAddress = addressInput.value.trim();
+    if (!gpsStart && !typedAddress) {
+      setStatus("Enter a start location or tap the location button.", true);
+      return;
+    }
     const btn = document.getElementById("generate-btn");
     btn.disabled = true;
     btn.textContent = "Generating…";
@@ -623,22 +846,20 @@
     const rawDist = parseFloat(document.getElementById("distance").value);
     const distKm = distUnit === "mi" ? rawDist * MI_TO_KM : rawDist;
     const body = {
-      address: document.getElementById("address").value.trim(),
+      address: gpsStart ? "" : typedAddress,
+      ...(gpsStart ? { lat: gpsStart.lat, lon: gpsStart.lon } : {}),
       distance_km: Math.round(distKm * 100) / 100,
       seed: parseInt(document.getElementById("seed").value),
       route_type: document.getElementById("route-type").value,
     };
 
     try {
-      const res = await fetch("/routes/generate", {
+      const res = await api("/routes/generate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
-      if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.detail || "Server error");
-      }
+      if (!res.ok) throw new Error(await errorDetail(res));
       const data = await res.json();
 
       drawRoute(data.coordinates);
@@ -666,8 +887,9 @@
       });
       document.getElementById("directions-wrap").style.display = "block";
 
-      const title = encodeURIComponent(`${body.address} ${body.distance_km}km`);
-      document.getElementById("gpx-btn").href = `/routes/${data.route_id}/gpx?title=${title}`;
+      const gpxBtn = document.getElementById("gpx-btn");
+      gpxBtn.dataset.routeId = data.route_id;
+      gpxBtn.dataset.title = `${body.address || data.address} ${body.distance_km}km`;
       document.getElementById("gpx-wrap").classList.add("visible");
 
 
@@ -677,6 +899,38 @@
       btn.disabled = false;
       btn.textContent = "Generate Route";
     }
+  });
+
+  // ── GPX export ───────────────────────────────────────────────────────────
+  // Fetched (so the access key is sent) and handed to the iOS share sheet, so
+  // you can save it to Files or open it in Strava/Garmin/Komoot. Desktop
+  // browsers without file sharing just download it.
+  async function exportGpx(routeId, title) {
+    try {
+      const res = await api(`/routes/${routeId}/gpx?title=${encodeURIComponent(title)}`);
+      if (!res.ok) throw new Error(await errorDetail(res));
+      const blob = await res.blob();
+      const safeName = (title.replace(/[^\w\- ]+/g, "").trim().replace(/\s+/g, "_") || "route") + ".gpx";
+      const file = new File([blob], safeName, { type: "application/gpx+xml" });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        try { await navigator.share({ files: [file], title }); }
+        catch (err) { if (err.name !== "AbortError") throw err; }
+        return;
+      }
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url; a.download = safeName;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    } catch (err) {
+      setStatus("GPX export failed: " + err.message, true);
+    }
+  }
+
+  document.getElementById("gpx-btn").addEventListener("click", (e) => {
+    e.preventDefault();
+    const { routeId, title } = e.currentTarget.dataset;
+    if (routeId) exportGpx(routeId, title || "Running Route");
   });
 
   // ── History tab ──────────────────────────────────────────────────────────
@@ -689,7 +943,8 @@
     container.innerHTML = '<div class="history-empty">Loading…</div>';
 
     try {
-      const res = await fetch("/runs?limit=50");
+      const res = await api("/runs?limit=50" + ownerParam("&"));
+      if (!res.ok) throw new Error(await errorDetail(res));
       const runs = await res.json();
 
       if (!runs.length) {
@@ -702,22 +957,30 @@
         const card = document.createElement("div");
         card.className = "run-card";
         const date = new Date(run.created_at).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
-        const gpxTitle = encodeURIComponent(run.title);
         card.innerHTML = `
           <div class="run-card-title">${run.title}</div>
           <div class="run-card-meta">
             <span>${run.actual_km.toFixed(2)} km</span>
             <span>${run.elevation_m.toFixed(0)} m gain</span>
             <span style="color:#555">${date}</span>
+            ${viewOwner && run.owner ? `<span style="color:#888">${run.owner === "admin" ? "you" : run.owner}</span>` : ""}
           </div>
-          ${run.route_id ? `<a class="history-gpx" href="/routes/${run.route_id}/gpx?title=${gpxTitle}" onclick="event.stopPropagation()">Export GPX</a>` : ""}
+          ${run.route_id ? `<a class="history-gpx" href="#">Export GPX</a>` : ""}
         `;
+        const gpxLink = card.querySelector(".history-gpx");
+        if (gpxLink) {
+          gpxLink.addEventListener("click", (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            exportGpx(run.route_id, run.title);
+          });
+        }
         if (run.route_id) {
           card.addEventListener("click", async () => {
             document.querySelectorAll(".run-card").forEach(c => c.classList.remove("active"));
             card.classList.add("active");
             try {
-              const r = await fetch(`/routes/${run.route_id}`);
+              const r = await api(`/routes/${run.route_id}`);
               const data = await r.json();
               drawRoute(data.coordinates);
             } catch {
@@ -735,7 +998,8 @@
   // ── Analytics tab ────────────────────────────────────────────────────────
   async function loadAnalytics() {
     try {
-      const res = await fetch("/runs/analytics");
+      const res = await api("/runs/analytics" + ownerParam("?"));
+      if (!res.ok) return;
       const data = await res.json();
       const t = data.totals;
 
@@ -787,6 +1051,8 @@
       // silently fail — analytics is non-critical
     }
   }
+
+  loadMe();
 </script>
 <style>
   input, select, textarea, button {

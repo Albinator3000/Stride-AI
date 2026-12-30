@@ -1,0 +1,32 @@
+# Render Blueprint: New → Blueprint → pick this repo.
+# Free web services sleep after ~15 min idle; the first request after that is slow.
+services:
+  - type: web
+    name: stride-ai
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn api:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.13.7
+      - key: GROQ_MODEL
+        value: llama-3.3-70b-versatile
+      - key: GROQ_API_KEY
+        sync: false
+      - key: ORS_API_KEY
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      # Random value generated on first deploy; copy it from the Environment tab
+      # and paste it into the app on your phone when it asks.
+      - key: STRIDE_API_KEY
+        generateValue: true
+      # Shared family key (parents + sisters): own history, daily route cap.
+      # Copy it from the Environment tab and give it to them. To cut access
+      # off, regenerate or delete it; the admin key above is unaffected.
+      - key: STRIDE_FAMILY_KEY
+        generateValue: true
+      - key: FAMILY_DAILY_ROUTE_LIMIT
+        value: "25"
