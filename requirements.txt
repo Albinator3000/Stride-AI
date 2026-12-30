@@ -5,3 +5,10 @@ python-dotenv
 fastapi
 uvicorn[standard]
 python-multipart
+PyJWT[crypto]
+bcrypt
+google-auth
+cryptography
+httpx
+psycopg2-binary
+alembic

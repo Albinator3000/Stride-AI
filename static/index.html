@@ -322,12 +322,132 @@
 
     /* ── Map ── */
     #map { width: 100%; height: 100%; background: #1a1a1a; }
+
+    /* ── Auth modal ── */
+    #auth-modal {
+      display: none;
+      position: fixed; inset: 0; z-index: 9999;
+      background: rgba(0,0,0,0.85);
+      align-items: center; justify-content: center;
+    }
+    #auth-modal.visible { display: flex; }
+    .auth-box {
+      background: #141414;
+      border: 1px solid #2a2a2a;
+      border-radius: 12px;
+      padding: 32px 28px;
+      width: 340px;
+      display: flex; flex-direction: column; gap: 20px;
+    }
+    .auth-title {
+      font-size: 18px; font-weight: 700; color: #00e676;
+      letter-spacing: 0.05em; text-align: center;
+    }
+    .auth-tabs {
+      display: grid; grid-template-columns: repeat(3,1fr);
+      border: 1px solid #2a2a2a; border-radius: 6px; overflow: hidden;
+    }
+    .auth-tab {
+      padding: 8px 0; font-size: 12px; font-weight: 600;
+      letter-spacing: 0.04em; text-align: center; cursor: pointer;
+      color: #555; background: transparent; transition: all 0.12s;
+    }
+    .auth-tab.active { background: #1e1e1e; color: #e8e8e8; }
+    .auth-tab:hover:not(.active) { color: #aaa; }
+    .auth-panel { display: none; flex-direction: column; gap: 12px; }
+    .auth-panel.active { display: flex; }
+    .auth-input {
+      width: 100%; padding: 10px 12px;
+      background: #1a1a1a; border: 1px solid #2a2a2a; border-radius: 6px;
+      color: #e8e8e8; font-size: 14px;
+      font-family: "SF Mono","Fira Code","Cascadia Code","Consolas","Monaco",monospace;
+    }
+    .auth-input:focus { outline: none; border-color: #00e676; }
+    .auth-btn {
+      width: 100%; padding: 10px;
+      background: #00e676; color: #0a0a0a;
+      font-size: 14px; font-weight: 700;
+      border: none; border-radius: 6px; cursor: pointer;
+      font-family: "SF Mono","Fira Code","Cascadia Code","Consolas","Monaco",monospace;
+    }
+    .auth-btn:hover { background: #00c45e; }
+    .auth-btn.secondary {
+      background: #1a1a1a; color: #e8e8e8; border: 1px solid #2a2a2a;
+    }
+    .auth-btn.secondary:hover { border-color: #555; }
+    .auth-btn.apple-btn {
+      background: #fff; color: #000;
+    }
+    .auth-btn.apple-btn:hover { background: #ddd; }
+    .auth-error { font-size: 12px; color: #ff4444; text-align: center; display: none; }
+    .auth-error.visible { display: block; }
+    .auth-toggle { font-size: 12px; color: #555; text-align: center; cursor: pointer; }
+    .auth-toggle span { color: #00e676; cursor: pointer; }
+    .auth-divider { display: flex; align-items: center; gap: 10px; color: #333; font-size: 11px; }
+    .auth-divider::before, .auth-divider::after { content: ""; flex: 1; border-top: 1px solid #2a2a2a; }
+
+    /* ── Header with logout ── */
+    .brand { display: flex; align-items: center; justify-content: space-between; }
+    .logout-btn {
+      font-size: 11px; color: #555; background: none; border: none;
+      cursor: pointer; letter-spacing: 0.04em;
+      font-family: "SF Mono","Fira Code","Cascadia Code","Consolas","Monaco",monospace;
+    }
+    .logout-btn:hover { color: #e8e8e8; }
   </style>
 </head>
 <body>
 
+<!-- ── Auth modal ── -->
+<div id="auth-modal">
+  <div class="auth-box">
+    <div class="auth-title">STRIDE AI</div>
+
+    <div class="auth-tabs">
+      <div class="auth-tab active" data-auth-tab="email">Email</div>
+      <div class="auth-tab" data-auth-tab="google">Google</div>
+      <div class="auth-tab" data-auth-tab="apple">Apple</div>
+    </div>
+
+    <!-- Email panel -->
+    <div class="auth-panel active" id="auth-panel-email">
+      <input class="auth-input" id="auth-email" type="email" placeholder="Email" autocomplete="email" />
+      <input class="auth-input" id="auth-password" type="password" placeholder="Password (8+ chars)" autocomplete="current-password" />
+      <input class="auth-input" id="auth-name" type="text" placeholder="Name (for sign up)" style="display:none" autocomplete="name" />
+      <div class="auth-error" id="auth-error-email"></div>
+      <button class="auth-btn" id="auth-submit-btn">Sign In</button>
+      <div class="auth-toggle">
+        <span id="auth-mode-toggle">No account? <span onclick="toggleAuthMode()">Sign up</span></span>
+      </div>
+    </div>
+
+    <!-- Google panel -->
+    <div class="auth-panel" id="auth-panel-google">
+      <div class="auth-error" id="auth-error-google"></div>
+      <div id="google-signin-btn" style="display:flex;justify-content:center"></div>
+      <p style="font-size:11px;color:#555;text-align:center;margin-top:4px">
+        Requires GOOGLE_CLIENT_ID configured on the server.
+      </p>
+    </div>
+
+    <!-- Apple panel -->
+    <div class="auth-panel" id="auth-panel-apple">
+      <div class="auth-error" id="auth-error-apple"></div>
+      <button class="auth-btn apple-btn" id="apple-signin-btn" onclick="signInWithApple()">
+        Sign in with Apple
+      </button>
+      <p style="font-size:11px;color:#555;text-align:center;margin-top:4px">
+        Requires APPLE_CLIENT_ID configured on the server.
+      </p>
+    </div>
+  </div>
+</div>
+
 <aside>
-  <div class="brand">STRIDE AI</div>
+  <div class="brand">
+    <span>STRIDE AI</span>
+    <button class="logout-btn" id="logout-btn" onclick="logout()" style="display:none">Sign out</button>
+  </div>
 
   <div class="tabs">
     <div class="tab active" data-tab="plan">Plan</div>
@@ -454,7 +574,215 @@
 <div id="map"></div>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://accounts.google.com/gsi/client" async defer></script>
 <script>
+  // ── Auth ─────────────────────────────────────────────────────────────────
+
+  function getToken()    { return localStorage.getItem("access_token"); }
+  function getRefresh()  { return localStorage.getItem("refresh_token"); }
+
+  function storeTokens(data) {
+    localStorage.setItem("access_token", data.access_token);
+    if (data.refresh_token) localStorage.setItem("refresh_token", data.refresh_token);
+  }
+
+  function clearTokens() {
+    localStorage.removeItem("access_token");
+    localStorage.removeItem("refresh_token");
+  }
+
+  function showAuthModal() {
+    document.getElementById("auth-modal").classList.add("visible");
+    document.getElementById("logout-btn").style.display = "none";
+  }
+
+  function hideAuthModal() {
+    document.getElementById("auth-modal").classList.remove("visible");
+    document.getElementById("logout-btn").style.display = "";
+  }
+
+  async function tryRefresh() {
+    const rt = getRefresh();
+    if (!rt) return false;
+    try {
+      const res = await fetch("/auth/refresh", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refresh_token: rt }),
+      });
+      if (!res.ok) return false;
+      const data = await res.json();
+      localStorage.setItem("access_token", data.access_token);
+      return true;
+    } catch { return false; }
+  }
+
+  async function authFetch(url, options = {}) {
+    options.headers = { ...(options.headers || {}), "Authorization": `Bearer ${getToken() || ""}` };
+    let res = await fetch(url, options);
+    if (res.status === 401) {
+      const refreshed = await tryRefresh();
+      if (refreshed) {
+        options.headers["Authorization"] = `Bearer ${getToken()}`;
+        res = await fetch(url, options);
+      } else {
+        showAuthModal();
+        throw new Error("Please sign in to continue");
+      }
+    }
+    return res;
+  }
+
+  // ── Auth modal tabs ───────────────────────────────────────────────────────
+  document.querySelectorAll(".auth-tab").forEach(tab => {
+    tab.addEventListener("click", () => {
+      document.querySelectorAll(".auth-tab").forEach(t => t.classList.remove("active"));
+      document.querySelectorAll(".auth-panel").forEach(p => p.classList.remove("active"));
+      tab.classList.add("active");
+      document.getElementById("auth-panel-" + tab.dataset.authTab).classList.add("active");
+    });
+  });
+
+  // ── Email auth ────────────────────────────────────────────────────────────
+  let authMode = "login"; // or "register"
+
+  function toggleAuthMode() {
+    authMode = authMode === "login" ? "register" : "login";
+    const nameEl = document.getElementById("auth-name");
+    const btn = document.getElementById("auth-submit-btn");
+    const toggle = document.getElementById("auth-mode-toggle");
+    if (authMode === "register") {
+      nameEl.style.display = "";
+      btn.textContent = "Create Account";
+      toggle.innerHTML = 'Have an account? <span onclick="toggleAuthMode()">Sign in</span>';
+    } else {
+      nameEl.style.display = "none";
+      btn.textContent = "Sign In";
+      toggle.innerHTML = 'No account? <span onclick="toggleAuthMode()">Sign up</span>';
+    }
+  }
+
+  function showAuthError(panel, msg) {
+    const el = document.getElementById("auth-error-" + panel);
+    el.textContent = msg;
+    el.classList.add("visible");
+  }
+  function clearAuthError(panel) {
+    const el = document.getElementById("auth-error-" + panel);
+    el.textContent = "";
+    el.classList.remove("visible");
+  }
+
+  document.getElementById("auth-submit-btn").addEventListener("click", async () => {
+    clearAuthError("email");
+    const email    = document.getElementById("auth-email").value.trim();
+    const password = document.getElementById("auth-password").value;
+    const name     = document.getElementById("auth-name").value.trim();
+    const endpoint = authMode === "register" ? "/auth/register" : "/auth/login";
+    const body = authMode === "register" ? { email, password, name } : { email, password };
+
+    try {
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) {
+        const err = await res.json();
+        showAuthError("email", err.detail || "Authentication failed");
+        return;
+      }
+      storeTokens(await res.json());
+      hideAuthModal();
+    } catch (e) {
+      showAuthError("email", e.message);
+    }
+  });
+
+  // ── Google Sign-In ────────────────────────────────────────────────────────
+  window.addEventListener("load", () => {
+    if (typeof google === "undefined") return;
+    google.accounts.id.initialize({
+      // Client ID is injected from the meta tag if present
+      client_id: document.querySelector('meta[name="google-client-id"]')?.content || "",
+      callback: async ({ credential }) => {
+        clearAuthError("google");
+        try {
+          const res = await fetch("/auth/google", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ id_token: credential }),
+          });
+          if (!res.ok) {
+            const err = await res.json();
+            showAuthError("google", err.detail || "Google sign-in failed");
+            return;
+          }
+          storeTokens(await res.json());
+          hideAuthModal();
+        } catch (e) {
+          showAuthError("google", e.message);
+        }
+      },
+    });
+    google.accounts.id.renderButton(
+      document.getElementById("google-signin-btn"),
+      { theme: "filled_black", size: "large", width: 280 }
+    );
+  });
+
+  // ── Apple Sign-In ─────────────────────────────────────────────────────────
+  async function signInWithApple() {
+    clearAuthError("apple");
+    if (typeof AppleID === "undefined") {
+      showAuthError("apple", "Apple Sign-In SDK not loaded. Configure APPLE_CLIENT_ID.");
+      return;
+    }
+    try {
+      const data = await AppleID.auth.signIn();
+      const res = await fetch("/auth/apple", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id_token: data.authorization.id_token }),
+      });
+      if (!res.ok) {
+        const err = await res.json();
+        showAuthError("apple", err.detail || "Apple sign-in failed");
+        return;
+      }
+      storeTokens(await res.json());
+      hideAuthModal();
+    } catch (e) {
+      showAuthError("apple", e.message || "Apple sign-in cancelled");
+    }
+  }
+
+  // ── Logout ────────────────────────────────────────────────────────────────
+  async function logout() {
+    const rt = getRefresh();
+    if (rt) {
+      try {
+        await authFetch("/auth/logout", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ refresh_token: rt }),
+        });
+      } catch { /* ignore */ }
+    }
+    clearTokens();
+    showAuthModal();
+  }
+
+  // ── Boot: show modal if not authenticated ─────────────────────────────────
+  (async () => {
+    if (!getToken() && !getRefresh()) { showAuthModal(); return; }
+    if (!getToken() && getRefresh()) {
+      const ok = await tryRefresh();
+      if (!ok) { showAuthModal(); return; }
+    }
+    hideAuthModal();
+  })();
+
   // ── Map ──────────────────────────────────────────────────────────────────
   const map = L.map("map", { zoomControl: true }).setView([51.5, -0.1], 13);
   L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", {
@@ -630,7 +958,7 @@
     };
 
     try {
-      const res = await fetch("/routes/generate", {
+      const res = await authFetch("/routes/generate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
@@ -689,7 +1017,7 @@
     container.innerHTML = '<div class="history-empty">Loading…</div>';
 
     try {
-      const res = await fetch("/runs?limit=50");
+      const res = await authFetch("/runs?limit=50");
       const runs = await res.json();
 
       if (!runs.length) {
@@ -717,7 +1045,7 @@
             document.querySelectorAll(".run-card").forEach(c => c.classList.remove("active"));
             card.classList.add("active");
             try {
-              const r = await fetch(`/routes/${run.route_id}`);
+              const r = await authFetch(`/routes/${run.route_id}`);
               const data = await r.json();
               drawRoute(data.coordinates);
             } catch {
@@ -735,7 +1063,7 @@
   // ── Analytics tab ────────────────────────────────────────────────────────
   async function loadAnalytics() {
     try {
-      const res = await fetch("/runs/analytics");
+      const res = await authFetch("/runs/analytics");
       const data = await res.json();
       const t = data.totals;
 
